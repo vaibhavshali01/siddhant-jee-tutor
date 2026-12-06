@@ -22,7 +22,7 @@ import httpx
 from fastapi import FastAPI, Request
 from zoneinfo import ZoneInfo
 
-from dashboard_state import fresh_state, record_tutor_work, sanitize
+from dashboard_state import accept_backup, fresh_state, record_tutor_work, sanitize
 from model_client import request_body, timeout_seconds, tool_note
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -709,6 +709,65 @@ async def dashboard_put(request: Request):
     except json.JSONDecodeError:
         return JSONResponse({"error": "The dashboard update was not valid JSON."}, status_code=400)
     state = sanitize(body.get("state") if isinstance(body, dict) else None)
+    _save_dashboard(user["id"], state)
+    return {"ok": True, "state": state}
+
+
+CLASS_YEARS = {"Class 11", "Class 12", "Dropper"}
+TARGETS = {"JEE Main", "JEE Advanced", "Main and Advanced"}
+
+
+@app.patch("/api/profile")
+async def update_profile(request: Request):
+    """Student edits class and target. Password and role stay with the owner."""
+    user = _desk_user(request)
+    if not user or not require_csrf(request):
+        return JSONResponse({"error": "Not allowed."}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "The profile update was not valid JSON."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "The profile update was not valid JSON."}, status_code=400)
+    class_year = str(body.get("class_year") or "").strip()
+    target = str(body.get("target") or "").strip()
+    if class_year not in CLASS_YEARS or target not in TARGETS:
+        return JSONResponse({"error": "Choose a class and a target exam."}, status_code=400)
+    with db() as conn:
+        conn.execute(
+            "UPDATE users SET class_year = ?, target = ? WHERE id = ?",
+            (class_year, target, user["id"]),
+        )
+    return {"ok": True, "class_year": class_year, "target": target}
+
+
+@app.post("/api/dashboard/import")
+async def dashboard_import(request: Request):
+    """Restore this app's backup, or a Spine · JEE Edition backup, into the account."""
+    user = _desk_user(request)
+    if not user or not require_csrf(request):
+        return JSONResponse({"error": "Not allowed."}, status_code=403)
+    raw_body = await request.body()
+    if len(raw_body) > 1_500_000:
+        return JSONResponse({"error": "That dashboard is too large to save."}, status_code=400)
+    try:
+        body = json.loads(raw_body)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "That file is not a dashboard backup."}, status_code=400)
+    try:
+        state = accept_backup(body, _load_dashboard(user["id"]))
+    except ValueError:
+        return JSONResponse({"error": "That file is not a dashboard backup."}, status_code=400)
+    _save_dashboard(user["id"], state)
+    return {"ok": True, "state": state}
+
+
+@app.post("/api/dashboard/reset")
+async def dashboard_reset(request: Request):
+    user = _desk_user(request)
+    if not user or not require_csrf(request):
+        return JSONResponse({"error": "Not allowed."}, status_code=403)
+    state = sanitize(fresh_state())
     _save_dashboard(user["id"], state)
     return {"ok": True, "state": state}
 

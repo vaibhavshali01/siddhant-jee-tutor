@@ -369,7 +369,8 @@ input, select, textarea {
 }
 .pill.pending { color: var(--wait); }
 .pill.approved { color: var(--good); }
-.pill.rejected { color: var(--bad); }
+.pill.rejected, .pill.warn { color: var(--bad); }
+.stack textarea { width: 100%; min-height: 96px; }
 .wrap { flex-wrap: wrap; }
 
 @keyframes pulse { 50% { opacity: 0.35; } }
@@ -456,7 +457,7 @@ input, select, textarea {
   border: 1px solid var(--line); background: var(--panel); color: var(--ink);
   border-radius: 999px; padding: 8px 14px; min-height: 40px; cursor: pointer; font: inherit; white-space: nowrap;
 }
-.board-tabs button.on { background: var(--accent); color: white; border-color: var(--accent); }
+.board-tabs button.on, .board .chips button.on { background: var(--accent); color: white; border-color: var(--accent); }
 .board-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
 .board-span { grid-column: 1 / -1; }
 .count-card {
