@@ -8,7 +8,7 @@ The tutor is Grok (`grok-4.7` by default) through the xAI Responses API. The API
 
 - Request access with name, email, class, target exam, and a note
 - After you approve them: worked solutions, one hint, practice questions that do not spoil the answer, concept notes, formula revision
-- A study dashboard on **Today**: exam countdown, focus timer, tasks, syllabus, mistake notebook, lecture log, and backlogs. It is stored for that account
+- A study dashboard on **Today**: exam countdown, focus timer, tasks, syllabus (with paste-import), mistake notebook, weekly review, lectures, materials, ledger, and backlogs. It is stored for that account
 - Attach a photo of a printed or handwritten question. Photos are sent to the model at high detail
 - English or Hindi
 - Physics, Chemistry, Mathematics, at JEE Main or JEE Advanced level
@@ -88,3 +88,11 @@ Grok 4.7 is billed to your xAI console key (about $2 / 1M input tokens and $6 / 
 - This is a tutor, not an official JEE answer key.
 - Password reset is admin-only. There is no email reset.
 - Photos stay on your server, visible only to that student.
+
+## Study dashboard
+
+The Today page extends [Spine · JEE Edition](https://github.com/Sarthak2028/Your-Jee-Dashboard). That repository has no license file. Study data is saved in this app’s SQLite database on the server (`DATABASE_PATH`, on Railway the `/app/data` volume). Sign-in stays on the existing approval flow. There is no Supabase project and no new environment variable.
+
+Two pieces of that dashboard are intentionally not copied. The vault PIN is only a lock in the browser, so private notes here rely on the approved login instead. The public “refer a friend” link does not fit a site where every account needs approval. Password changes stay with the owner on Approvals.
+
+Study zone also includes the later Spine add-on’s leave countdown, quotes, and in-zone tutor. That add-on called Gemini through a Netlify function (`GEMINI_API_KEY`). Here the questions go to the same Grok model as the desk, with `XAI_API_KEY`. The web-search checkbox on a study-zone question uses Grok’s web search for that question only. It does not add an environment variable. Netlify Identity sign-in from that add-on is not used.
