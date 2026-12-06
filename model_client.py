@@ -134,6 +134,36 @@ def request_body(
     return body
 
 
+def study_ai_body(*, model: str, messages: list[dict], search: bool, conversation_key: str) -> dict:
+    """One study-zone question. Same model and tools as the desk, without a stored thread.
+
+    Web search is this question's own switch. It does not change XAI_WEB_SEARCH,
+    which still decides whether worked solutions on the desk may search.
+    """
+    body = request_body(
+        model=model,
+        messages=messages,
+        mode="concept",
+        exam="Main",
+        has_image=False,
+        conversation_key=conversation_key,
+        previous_response_id=None,
+    )
+    body["stream"] = False
+    body["store"] = False
+    body.pop("previous_response_id", None)
+    tools: list[dict] = []
+    if use_code_execution("solve"):
+        tools.append({"type": "code_interpreter"})
+    if search:
+        tools.append({"type": "web_search"})
+    if tools:
+        body["tools"] = tools
+    else:
+        body.pop("tools", None)
+    return body
+
+
 def _chained_turn(messages: list[dict]) -> list[dict]:
     """The provider already has the thread. Send this turn's instructions and the new question."""
     systems = [message for message in messages if message.get("role") == "system"]

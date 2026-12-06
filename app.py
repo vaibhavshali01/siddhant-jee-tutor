@@ -23,7 +23,7 @@ from fastapi import FastAPI, Request
 from zoneinfo import ZoneInfo
 
 from dashboard_state import accept_backup, fresh_state, record_tutor_work, sanitize
-from model_client import request_body, timeout_seconds, tool_note
+from model_client import request_body, study_ai_body, timeout_seconds, tool_note
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -770,6 +770,123 @@ async def dashboard_reset(request: Request):
     state = sanitize(fresh_state())
     _save_dashboard(user["id"], state)
     return {"ok": True, "state": state}
+
+
+def _public_model_error(detail: str, secret: str) -> str:
+    text = detail or ""
+    if secret:
+        text = text.replace(secret, "")
+    return " ".join(text.split())[:400]
+
+
+def _citation_sources(node: Any, found: list[dict[str, str]]) -> None:
+    if isinstance(node, dict):
+        url = node.get("url") or node.get("uri")
+        if isinstance(url, str) and url.startswith(("http://", "https://")) and "api.x.ai" not in url:
+            title = str(node.get("title") or url)[:180]
+            found.append({"title": title, "url": url[:500]})
+        for value in node.values():
+            _citation_sources(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _citation_sources(item, found)
+
+
+@app.post("/api/study-ai")
+async def study_ai(request: Request):
+    """Study-zone tutor. Same Grok model and key as the desk. No Gemini, no Netlify."""
+    user = _desk_user(request)
+    if not user or not require_csrf(request):
+        return JSONResponse({"error": "Not allowed."}, status_code=403)
+    if not under_cap(user):
+        return JSONResponse({"error": f"Daily limit of {cap_for(user)} messages reached. It resets at midnight UTC."}, status_code=429)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid request body."}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Invalid request body."}, status_code=400)
+    question = str(payload.get("question") or "").strip()[:4000]
+    if not question:
+        return JSONResponse({"error": "Please enter a question."}, status_code=400)
+    subject = str(payload.get("subject") or "Physics")
+    if subject not in {"Physics", "Chemistry", "Maths"}:
+        subject = "Physics"
+    search = payload.get("search") is True
+    history: list[dict[str, str]] = []
+    raw_history = payload.get("history")
+    if isinstance(raw_history, list):
+        for item in raw_history[-10:]:
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()[:3000]
+            if not content:
+                continue
+            history.append({"role": "assistant" if item.get("role") == "assistant" else "user", "content": content})
+    api_key = env("XAI_API_KEY")
+    if not api_key:
+        return JSONResponse({"error": "The owner has not set XAI_API_KEY on the server yet."}, status_code=503)
+
+    prompt = (
+        "You are Siddhant, a patient and rigorous JEE Main and JEE Advanced tutor, answering inside the study zone.\n"
+        f"Subject selected: {subject}.\n"
+        "Explain concepts clearly, show equations and assumptions, and solve numerical problems step by step with units and a final answer. "
+        "Check calculations and point out common traps. If the problem statement is incomplete, state the missing information rather than inventing it.\n"
+        "When web search results are available, distinguish sourced facts from your own derivation. Never fabricate sources, years, or official question numbers.\n"
+        "Use LaTeX for every quantity. Inline math with $...$ and display math with $$...$$. "
+        "Chemical formulae use mhchem inside math, for example $\\ce{H2O}$.\n"
+        "Be concise. No pep talk."
+    )
+    messages: list[dict[str, Any]] = [{"role": "system", "content": prompt}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": question})
+    payload_body = study_ai_body(
+        model=MODEL,
+        messages=messages,
+        search=search,
+        conversation_key=f"siddhant-study-{user['id']}",
+    )
+    bump_usage(user["id"])
+
+    async def call(body: dict[str, Any]) -> httpx.Response:
+        async with httpx.AsyncClient(timeout=timeout_seconds()) as client:
+            return await client.post(
+                f"{BASE_URL}/responses",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=body,
+            )
+
+    try:
+        response = await call(payload_body)
+        if response.status_code >= 400 and payload_body.get("tools"):
+            retry = dict(payload_body)
+            retry.pop("tools", None)
+            response = await call(retry)
+    except httpx.HTTPError:
+        return JSONResponse({"error": "Could not reach the tutor. Please try again in a moment."}, status_code=502)
+    if response.status_code >= 400:
+        detail = _public_model_error(response.text, api_key)
+        status = 429 if response.status_code == 429 else 502
+        return JSONResponse({"error": detail or "The tutor could not answer that."}, status_code=status)
+    try:
+        result = response.json()
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "The tutor returned no text. Please try again."}, status_code=502)
+    answer = _output_text(result).strip()
+    if not answer:
+        return JSONResponse({"error": "The tutor returned no text. Please try again."}, status_code=502)
+    found: list[dict[str, str]] = []
+    _citation_sources(result, found)
+    unique: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for source in found:
+        if source["url"] in seen:
+            continue
+        seen.add(source["url"])
+        unique.append(source)
+        if len(unique) == 8:
+            break
+    return {"answer": answer, "sources": unique}
 
 
 @app.post("/api/chat")

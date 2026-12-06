@@ -1,11 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Today{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+{% endblock %}
 {% block body %}
 <section class="board" id="board" data-accent="amber">
   <div class="board-tabs" id="tabs" role="tablist"></div>
   <div id="panel"></div>
 </section>
-<div id="focus" class="focus-layer" hidden></div>
+<div id="focus" class="focus-layer" role="dialog" aria-modal="true" aria-label="Study zone" hidden></div>
 <p id="toast" class="toast" role="status" hidden></p>
 {% endblock %}
 {% block script %}
@@ -13,5 +16,7 @@
   const CSRF = {{ csrf | tojson }};
   const PROFILE = {{ profile | tojson }};
 </script>
+<script src="/static/vendor/katex/katex.min.js"></script>
+<script src="/static/vendor/katex/contrib/mhchem.min.js"></script>
 <script src="/static/dashboard.js"></script>
 {% endblock %}

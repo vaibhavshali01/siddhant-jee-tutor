@@ -1,7 +1,10 @@
 /* Study dashboard for an approved Siddhant account.
    Planner, syllabus import, lectures, ledger wording, and weekly review follow
    Spine · JEE Edition: https://github.com/Sarthak2028/Your-Jee-Dashboard
-   That repository has no license file. Data is saved with /api/dashboard.
+   The study-zone ritual and in-zone tutor follow the later Spine add-on
+   (study zone quotes, leave countdown, and Study AI). That add-on called
+   Gemini through a Netlify function. Here the same help uses this app's Grok tutor.
+   Neither source repository has a license file. Data is saved with /api/dashboard.
 */
 (function () {
   const SUBJECTS = ["Physics", "Chemistry", "Maths"];
@@ -56,6 +59,24 @@
   let materialFilter = "All";
   let saveTimer = 0;
   let clock = 0;
+  const zone = {
+    on: false, leaving: false, done: 0, away: 0, view: "focus",
+    chat: [], busy: false, search: true, subject: "Physics",
+    quotes: [], quoteIndex: -1, leaveEnd: 0, wakeLock: null,
+  };
+  const QUOTES = [
+    ["Napoleon Bonaparte", "Victory belongs to the most persevering."],
+    ["Napoleon Bonaparte", "Impossible is a word to be found only in the dictionary of fools."],
+    ["Napoleon Bonaparte", "Take time to deliberate, but when the time for action has arrived, stop thinking and go in."],
+    ["David Goggins", "The only way you gain mental toughness is to do things you’re not happy doing."],
+    ["David Goggins", "You are in danger of living a life so comfortable and soft that you will die without ever realizing your true potential."],
+    ["David Goggins", "Be uncommon amongst uncommon people."],
+    ["David Goggins", "When your mind tells you you’re done, you’re only about 40 percent done."],
+    ["Dr. A. P. J. Abdul Kalam", "If you want to shine like a sun, first burn like a sun."],
+    ["Dr. A. P. J. Abdul Kalam", "Dream, dream, dream. Dreams transform into thoughts, and thoughts result in action."],
+    ["Dr. A. P. J. Abdul Kalam", "Excellence is a continuous process and not an accident."],
+    ["Dr. A. P. J. Abdul Kalam", "Don’t take rest after your first victory, because if you fail in the second, more lips are waiting to say that your first victory was just luck."],
+  ];
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -150,6 +171,7 @@
   }
 
   function toast(message) {
+    if (zone.on) return;
     toastEl.hidden = false;
     toastEl.textContent = message;
     clearTimeout(toast.timer);
@@ -230,6 +252,7 @@
             <label>Subject <select id="focus-subject">${SUBJECTS.map((subject) => `<option ${state.focusSubject === subject ? "selected" : ""}>${subject}</option>`).join("")}</select></label>
             <button class="btn" type="button" id="focus-toggle">Start</button>
             <button class="btn ghost" type="button" id="focus-reset">Reset</button>
+            ${state.focusRun || (state.focusLeft ?? (state.focusLen || 25) * 60) < (state.focusLen || 25) * 60 ? `<button class="btn ghost" type="button" id="focus-finish">Finish and log</button>` : ""}
             <button class="btn ghost" type="button" id="focus-enter">Study zone</button>
           </div>
         </section>
@@ -252,20 +275,27 @@
         <section class="card board-span">
           <p class="kicker">Colour</p>
           <div class="row">${ACCENTS.map(([name, color]) => `<button type="button" class="swatch ${state.accent === name ? "on" : ""}" data-accent="${name}" style="background:${color}" title="${name}"></button>`).join("")}</div>
-          <p class="muted">Indigo, emerald, rose, and amber sit on top of the same light and dark desk. The light/dark switch in the header still applies everywhere.</p>
+          <p class="muted">Indigo, emerald, rose, and amber sit on top of the same light and dark desk. The light/dark switch in the header still applies everywhere. Study zone is full screen: alerts wait, and leaving takes 30 seconds.</p>
         </section>
       </div>`;
     mountTimer();
   }
 
+  function timerSvg(clockText, ratio) {
+    return `<svg class="timer-ring" viewBox="0 0 120 120" role="img" aria-label="Focus timer"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="8"/><circle cx="60" cy="60" r="52" fill="none" stroke="var(--accent)" stroke-width="8" stroke-dasharray="${(2 * Math.PI * 52).toFixed(1)}" stroke-dashoffset="${(2 * Math.PI * 52 * (1 - ratio)).toFixed(1)}" transform="rotate(-90 60 60)"/><text x="60" y="66" text-anchor="middle">${clockText}</text></svg>`;
+  }
   function mountTimer() {
-    const mount = document.getElementById("timer-mount");
-    if (!mount) return;
     const total = (state.focusLen || 25) * 60;
     const left = Math.max(0, state.focusLeft ?? total);
     const ratio = total ? left / total : 1;
     const clockText = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
-    mount.innerHTML = `<svg class="timer-ring" viewBox="0 0 120 120" role="img" aria-label="Focus timer"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="8"/><circle cx="60" cy="60" r="52" fill="none" stroke="var(--accent)" stroke-width="8" stroke-dasharray="${(2 * Math.PI * 52).toFixed(1)}" stroke-dashoffset="${(2 * Math.PI * 52 * (1 - ratio)).toFixed(1)}" transform="rotate(-90 60 60)"/><text x="60" y="66" text-anchor="middle">${clockText}</text></svg>`;
+    const svg = timerSvg(clockText, ratio);
+    ["timer-mount", "zone-timer"].forEach((id) => {
+      const mount = document.getElementById(id);
+      if (mount) mount.innerHTML = svg;
+    });
+    const clock = document.getElementById("zone-clock");
+    if (clock) clock.textContent = clockText;
     const toggle = document.getElementById("focus-toggle");
     if (toggle) toggle.textContent = state.focusRun ? "Pause" : (left < total ? "Resume" : "Start");
     document.querySelectorAll("#lengths, .chips").forEach(() => {});
@@ -470,23 +500,68 @@
       kind: "study", subject: state.focusSubject || "Physics", minutes, text: label,
     });
   }
+  function chime() {
+    try {
+      const audio = new (window.AudioContext || window.webkitAudioContext)();
+      const start = audio.currentTime;
+      [660, 880, 1100].forEach((freq, index) => {
+        const osc = audio.createOscillator();
+        const gain = audio.createGain();
+        const at = start + index * 0.2;
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        gain.connect(audio.destination);
+        gain.gain.setValueAtTime(0, at);
+        gain.gain.linearRampToValueAtTime(0.2, at + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, at + 0.55);
+        osc.start(at);
+        osc.stop(at + 0.6);
+      });
+      navigator.vibrate?.([200, 100, 200]);
+    } catch (err) { /* a missing audio device should not stop the log */ }
+  }
   function finishFocus(early) {
-    const spent = Math.round(((state.focusLen || 25) * 60 - (state.focusLeft || 0)) / 60);
-    const minutes = early ? spent : (state.focusLen || 25);
+    if (state.focusRun && state.focusEnd) {
+      state.focusLeft = Math.max(0, Math.ceil((state.focusEnd - Date.now()) / 1000));
+    }
+    const full = (state.focusLen || 25) * 60;
+    const spent = Math.round((full - (state.focusLeft ?? full)) / 60);
+    const active = state.focusRun || (state.focusLeft ?? full) < full;
+    const minutes = !active ? 0 : (early ? spent : (state.focusLeft <= 0 ? (state.focusLen || 25) : spent));
     state.focusRun = false;
     state.focusEnd = null;
-    state.focusLeft = (state.focusLen || 25) * 60;
+    state.focusLeft = full;
     if (minutes >= 1) logFocus(minutes, early ? "Focus session ended early" : "Focus session");
     save();
+    paintTitle();
+    if (zone.on && !early) {
+      zone.leaving = false;
+      zone.done = minutes;
+      chime();
+      renderZone();
+      render();
+      return;
+    }
+    if (zone.on) exitZone();
     toast(minutes >= 1 ? `Logged ${minutes} min` : "Under a minute, so nothing was logged");
-    if (!focus.hidden) focus.hidden = true;
     render();
   }
+  function paintTitle() {
+    if (!state || !state.focusRun) {
+      document.title = "Today · JEE desk";
+      return;
+    }
+    const left = Math.max(0, state.focusLeft || 0);
+    document.title = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")} · Today · JEE desk`;
+  }
   function tick() {
-    if (!state || !state.focusRun || !state.focusEnd) return;
-    state.focusLeft = Math.max(0, Math.ceil((state.focusEnd - Date.now()) / 1000));
-    if (state.focusLeft <= 0) finishFocus(false);
-    else if (tab === "today" || !focus.hidden) mountTimer();
+    if (state && state.focusRun && state.focusEnd) {
+      state.focusLeft = Math.max(0, Math.ceil((state.focusEnd - Date.now()) / 1000));
+      if (state.focusLeft <= 0) finishFocus(false);
+      else if (tab === "today" || zone.on) mountTimer();
+    }
+    if (zone.leaving) paintLeave();
+    paintTitle();
   }
 
   function parseLedger(text) {
@@ -675,25 +750,219 @@
     }
   }
 
+  function pickQuotes() {
+    const by = {};
+    QUOTES.forEach((quote) => { (by[quote[0]] = by[quote[0]] || []).push(quote); });
+    const pick = (list) => list[Math.floor(Math.random() * list.length)];
+    const out = Object.values(by).map(pick);
+    const extra = QUOTES.filter((quote) => !out.includes(quote));
+    if (extra.length) out.push(pick(extra));
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+  function answerHTML(text) {
+    const blocks = [];
+    let src = String(text || "");
+    const stash = (tex, display) => {
+      blocks.push({ tex, display });
+      return `\u0000${blocks.length - 1}\u0000`;
+    };
+    src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => stash(tex, true));
+    src = src.replace(/\$([^$\n]+?)\$/g, (_, tex) => stash(tex, false));
+    let html = esc(src).replace(/\n/g, "<br>");
+    html = html.replace(/\u0000(\d+)\u0000/g, (_, id) => {
+      const block = blocks[Number(id)];
+      if (!window.katex) return esc(block.tex);
+      try {
+        return katex.renderToString(block.tex, { displayMode: block.display, throwOnError: false, strict: "ignore", trust: false });
+      } catch (err) {
+        return esc(block.tex);
+      }
+    });
+    return html;
+  }
+  function studyAIView() {
+    const messages = zone.chat.length
+      ? zone.chat.map((message) => `<div class="zone-msg ${message.role === "user" ? "user" : "ai"}">${answerHTML(message.text)}${message.sources && message.sources.length ? `<div class="zone-sources"><b>Sources</b>${message.sources.map((source) => `<a href="${esc(source.url)}" target="_blank" rel="noopener">${esc(source.title || source.url)}</a>`).join("")}</div>` : ""}</div>`).join("")
+      : `<div class="zone-msg ai">Ask for a concept, a derivation check, or a numerical worked step by step. This is the same Grok tutor as the desk. Web search uses that account when you leave it on.</div>`;
+    return `<div class="zone-ai">
+      <p class="zone-sub">Study help</p>
+      <p class="zone-status">Concept clarity, worked numericals, and sources when search is on.</p>
+      <div class="zone-chat" id="zone-chat" aria-live="polite">${messages}${zone.busy ? `<div class="zone-msg ai">Thinking through your question…</div>` : ""}</div>
+      <form class="zone-compose" data-form="studyai"><textarea name="q" maxlength="4000" placeholder="Ask a concept doubt or paste a numerical question…" required ${zone.busy ? "disabled" : ""}></textarea><button class="btn" type="submit" ${zone.busy ? "disabled" : ""}>${zone.busy ? "Working…" : "Ask"}</button></form>
+      <div class="zone-tools"><label><input type="checkbox" id="zone-search" ${zone.search ? "checked" : ""}> Search the web for sources</label><label>Subject <select id="zone-subject">${SUBJECTS.map((subject) => `<option ${zone.subject === subject ? "selected" : ""}>${subject}</option>`).join("")}</select></label><button class="btn ghost" type="button" id="zone-clear">Clear chat</button></div>
+      <p class="zone-foot">The tutor can be wrong. Check an important result in your book before you trust it.</p>
+    </div>`;
+  }
+  function renderZone() {
+    if (!zone.on) {
+      focus.hidden = true;
+      focus.innerHTML = "";
+      document.body.classList.remove("zone-open");
+      return;
+    }
+    focus.hidden = false;
+    document.body.classList.add("zone-open");
+    const subject = state.focusSubject || "Physics";
+    if (zone.leaving) {
+      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Time left <b id="zone-clock"></b></span></div>
+        <div class="zone-mid"><p class="zone-sub">Think before you leave</p><p class="zone-count" id="zone-leave-count">30</p>
+        <div class="zone-quote" id="zone-quote" aria-live="polite"></div>
+        <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-stay">Stay focused</button><button class="btn ghost" type="button" id="zone-go" disabled>Leave in 30s</button></div></div>
+        <p class="zone-foot">The session keeps running while you decide. These lines are widely attributed to the speakers; the exact wording can vary.</p>`;
+      mountTimer();
+      paintLeave();
+      return;
+    }
+    if (zone.done) {
+      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Session complete</span></div>
+        <div class="zone-mid"><p class="zone-count">${zone.done}</p><p class="zone-sub">${zone.done} min of ${esc(subject)} logged</p><p class="zone-status">Take a short break, then go again when you are ready.</p>
+        <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-again">Start another session</button><button class="btn ghost" type="button" id="zone-exit">Exit study zone</button></div></div>
+        <p class="zone-foot">A finished session does not make you wait to leave.</p>`;
+      return;
+    }
+    const tabs = `<div class="zone-tabs"><button type="button" class="zone-tab ${zone.view === "focus" ? "on" : ""}" data-zone-view="focus">Focus timer</button><button type="button" class="zone-tab ${zone.view === "ai" ? "on" : ""}" data-zone-view="ai">Study AI</button></div>`;
+    if (zone.view === "ai") {
+      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Time left <b id="zone-clock"></b></span></div>${tabs}${studyAIView()}<p class="zone-foot">The focus timer keeps going while you ask.</p>`;
+      mountTimer();
+      const chat = document.getElementById("zone-chat");
+      if (chat) chat.scrollTop = chat.scrollHeight;
+      return;
+    }
+    focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Alerts paused · <b id="zone-clock"></b></span></div>${tabs}
+      <div class="zone-mid"><p class="zone-sub">${esc(subject)}</p><div id="zone-timer"></div><p class="zone-status">${state.focusRun ? "One problem at a time." : "Paused. Resume when you are ready."}</p>
+      <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-pause">${state.focusRun ? "Pause" : "Resume"}</button><button class="btn ghost" type="button" id="zone-leave">Leave zone</button></div></div>
+      <p class="zone-foot">${zone.away ? `You left this tab ${zone.away} time${zone.away === 1 ? "" : "s"}. ` : ""}For full silence, also turn on Do Not Disturb. The desk is still there if you get stuck after you leave.</p>`;
+    mountTimer();
+  }
+  function paintLeave() {
+    const left = Math.max(0, Math.ceil((zone.leaveEnd - Date.now()) / 1000));
+    const count = document.getElementById("zone-leave-count");
+    const button = document.getElementById("zone-go");
+    if (count) count.textContent = String(left);
+    if (button) {
+      button.disabled = left > 0;
+      button.textContent = left > 0 ? `Leave in ${left}s` : "Leave zone";
+    }
+    const index = Math.min(Math.max(zone.quotes.length - 1, 0), Math.floor((30 - Math.min(left, 30)) / 7.5));
+    if (zone.quotes.length && index !== zone.quoteIndex) {
+      zone.quoteIndex = index;
+      const quote = document.getElementById("zone-quote");
+      const [author, line] = zone.quotes[index];
+      if (quote) quote.innerHTML = `<p>“${esc(line)}”</p><span>— ${esc(author)}</span>`;
+    }
+  }
+  function enterZone() {
+    if (!state.focusRun) {
+      state.focusRun = true;
+      state.focusEnd = Date.now() + (state.focusLeft || (state.focusLen || 25) * 60) * 1000;
+    }
+    zone.on = true;
+    zone.leaving = false;
+    zone.done = 0;
+    zone.away = 0;
+    zone.view = "focus";
+    zone.subject = state.focusSubject || zone.subject || "Physics";
+    try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch (err) { /* fullscreen is optional */ }
+    try { navigator.wakeLock?.request("screen").then((lock) => { zone.wakeLock = lock; }).catch(() => {}); } catch (err) { /* wake lock is optional */ }
+    save();
+    renderZone();
+  }
+  function exitZone() {
+    zone.on = false;
+    zone.leaving = false;
+    zone.done = 0;
+    try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (err) { /* already left fullscreen */ }
+    try { zone.wakeLock?.release(); zone.wakeLock = null; } catch (err) { /* already released */ }
+    renderZone();
+  }
+  function startLeave() {
+    zone.leaving = true;
+    zone.leaveEnd = Date.now() + 30000;
+    zone.quotes = pickQuotes();
+    zone.quoteIndex = -1;
+    renderZone();
+  }
+  function toggleTimer() {
+    if (state.focusRun) {
+      state.focusLeft = Math.max(0, Math.ceil(((state.focusEnd || Date.now()) - Date.now()) / 1000));
+      state.focusRun = false;
+      state.focusEnd = null;
+    } else {
+      if ((state.focusLeft || 0) <= 0) state.focusLeft = (state.focusLen || 25) * 60;
+      state.focusEnd = Date.now() + state.focusLeft * 1000;
+      state.focusRun = true;
+    }
+    save();
+  }
+  async function askStudyAI(question) {
+    zone.chat.push({ role: "user", text: question.slice(0, 4000) });
+    zone.busy = true;
+    renderZone();
+    try {
+      const res = await fetch("/api/study-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF": CSRF },
+        body: JSON.stringify({
+          question,
+          subject: zone.subject,
+          search: zone.search,
+          history: zone.chat.slice(-12, -1).map((message) => ({ role: message.role, content: message.text })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `The tutor could not answer (${res.status}).`);
+      zone.chat.push({
+        role: "assistant",
+        text: data.answer || "I could not generate an answer. Please try again.",
+        sources: Array.isArray(data.sources) ? data.sources.filter((source) => source && /^https?:\/\//i.test(source.url || "")) : [],
+      });
+    } catch (err) {
+      zone.chat.push({ role: "assistant", text: err.message || "I could not reach the tutor." });
+    } finally {
+      zone.busy = false;
+      renderZone();
+    }
+  }
+
   focus.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button || !state) return;
-    if (button.id === "zone-pause") {
-      state.focusRun = !state.focusRun;
-      state.focusEnd = state.focusRun ? Date.now() + state.focusLeft * 1000 : null;
-      mountTimer();
-      save();
+    if (button.id === "zone-pause") { toggleTimer(); renderZone(); return; }
+    if (button.id === "zone-leave") {
+      if (zone.done) exitZone();
+      else startLeave();
+      return;
     }
-    if (button.id === "zone-leave" && !button.disabled) {
-      button.disabled = true;
-      let left = 30;
-      button.textContent = `Leave in ${left}s`;
-      const wait = setInterval(() => {
-        left -= 1;
-        if (left > 0) button.textContent = `Leave in ${left}s`;
-        else { clearInterval(wait); finishFocus(true); }
-      }, 1000);
+    if (button.id === "zone-stay") { zone.leaving = false; renderZone(); return; }
+    if (button.id === "zone-go") {
+      if (Date.now() < zone.leaveEnd) return;
+      finishFocus(true);
+      return;
     }
+    if (button.id === "zone-again") {
+      zone.done = 0;
+      toggleTimer();
+      renderZone();
+      return;
+    }
+    if (button.id === "zone-exit") { exitZone(); render(); return; }
+    if (button.dataset.zoneView) { zone.view = button.dataset.zoneView; renderZone(); return; }
+    if (button.id === "zone-clear") { zone.chat = []; renderZone(); }
+  });
+  focus.addEventListener("change", (event) => {
+    if (event.target.id === "zone-search") zone.search = event.target.checked;
+    if (event.target.id === "zone-subject") zone.subject = event.target.value;
+  });
+  focus.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || form.dataset.form !== "studyai") return;
+    event.preventDefault();
+    const question = String(new FormData(form).get("q") || "").trim();
+    if (question && !zone.busy) askStudyAI(question);
   });
 
   board.addEventListener("click", (event) => {
@@ -832,26 +1101,8 @@
       save(); render(); return;
     }
     if (button.id === "focus-reset") { state.focusRun = false; state.focusEnd = null; state.focusLeft = (state.focusLen || 25) * 60; save(); render(); return; }
-    if (button.id === "focus-enter") {
-      if (!state.focusRun) { state.focusRun = true; state.focusEnd = Date.now() + (state.focusLeft || (state.focusLen || 25) * 60) * 1000; }
-      focus.hidden = false;
-      focus.innerHTML = `<p class="kicker" style="color:#e4b57d">Study zone</p><div id="timer-mount"></div><p>One problem at a time. Alerts on this page wait.</p><div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-pause">Pause</button><button class="btn ghost" type="button" id="zone-leave">Leave</button></div><p><a href="/desk">Open the desk</a> if you are stuck.</p>`;
-      mountTimer();
-      save();
-      return;
-    }
-    if (button.id === "zone-pause") { state.focusRun = !state.focusRun; if (state.focusRun) state.focusEnd = Date.now() + state.focusLeft * 1000; else state.focusEnd = null; mountTimer(); save(); return; }
-    if (button.id === "zone-leave") {
-      button.disabled = true;
-      let left = 30;
-      button.textContent = `Leave in ${left}s`;
-      const wait = setInterval(() => {
-        left -= 1;
-        if (left > 0) button.textContent = `Leave in ${left}s`;
-        else { clearInterval(wait); finishFocus(true); }
-      }, 1000);
-      return;
-    }
+    if (button.id === "focus-finish") { finishFocus(true); return; }
+    if (button.id === "focus-enter") { enterZone(); return; }
     if (button.id === "export") {
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
       const link = document.createElement("a");
@@ -973,9 +1224,29 @@
     if (!res.ok) { panel.textContent = "The dashboard is not available for this account."; return; }
     const body = await res.json();
     adopt(body.state);
-    if (state.focusRun && state.focusLeft <= 0) finishFocus(false);
+    if (state.focusRun && state.focusEnd && state.focusEnd < Date.now() - 300000) {
+      state.focusRun = false;
+      state.focusEnd = null;
+      state.focusLeft = (state.focusLen || 25) * 60;
+      save();
+      render();
+    } else if (state.focusRun && state.focusLeft <= 0) finishFocus(false);
     else render();
     clock = setInterval(tick, 1000);
   }
+  document.addEventListener("visibilitychange", () => {
+    if (!zone.on) return;
+    if (document.hidden) zone.away += 1;
+    else {
+      try { navigator.wakeLock?.request("screen").then((lock) => { zone.wakeLock = lock; }).catch(() => {}); } catch (err) { /* optional */ }
+      if (!zone.leaving && !zone.done) renderZone();
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (zone.on && state && state.focusRun) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
   start();
 })();

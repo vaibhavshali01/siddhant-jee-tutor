@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_module  # noqa: E402
 from dashboard_state import accept_backup, fresh_state, sanitize  # noqa: E402
+from model_client import study_ai_body  # noqa: E402
 
 
 class SanitizeTests(unittest.TestCase):
@@ -186,6 +187,50 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(state["notes"][0]["title"], "Scorecard")
         loaded = self.client.get("/api/dashboard").json()["state"]
         self.assertEqual(loaded["tasks"][0]["text"], "From Spine")
+
+    def test_study_ai_uses_grok_not_gemini(self):
+        missing = self.client.post(
+            "/api/study-ai",
+            json={"question": "", "subject": "Physics", "search": True},
+            headers={"X-CSRF": self.csrf},
+        )
+        self.assertEqual(missing.status_code, 400)
+        blocked = self.client.post(
+            "/api/study-ai",
+            json={
+                "question": "Why does a pendulum's period ignore the mass?",
+                "subject": "Not a subject",
+                "search": True,
+                "history": [{"role": "user", "content": "earlier"}],
+            },
+            headers={"X-CSRF": self.csrf},
+        )
+        self.assertEqual(blocked.status_code, 503)
+        self.assertIn("XAI_API_KEY", blocked.text)
+        self.assertNotIn("GEMINI", blocked.text)
+        self.assertNotIn("gemini", blocked.text)
+        body = study_ai_body(
+            model="grok-4.7",
+            messages=[{"role": "user", "content": "What is a newton?"}],
+            search=True,
+            conversation_key="unit",
+        )
+        quiet = study_ai_body(
+            model="grok-4.7",
+            messages=[{"role": "user", "content": "What is a newton?"}],
+            search=False,
+            conversation_key="unit",
+        )
+        self.assertFalse(body["stream"])
+        self.assertFalse(body["store"])
+        self.assertEqual(body["model"], "grok-4.7")
+        self.assertIn("web_search", [item.get("type") for item in body.get("tools", [])])
+        self.assertNotIn("web_search", [item.get("type") for item in quiet.get("tools", [])])
+        self.assertNotIn("previous_response_id", body)
+        script = self.client.get("/static/dashboard.js")
+        self.assertIn("Study AI", script.text)
+        self.assertIn("Finish and log", script.text)
+        self.assertIn("Stay focused", script.text)
 
     def test_desk_still_opens(self):
         desk = self.client.get("/desk")
