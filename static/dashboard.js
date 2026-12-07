@@ -281,7 +281,13 @@
     mountTimer();
   }
 
-  function timerSvg(clockText, ratio) {
+  function timerSvg(clockText, ratio, variant) {
+    if (variant === "zone") {
+      const r = 86;
+      const c = 2 * Math.PI * r;
+      const shown = clockText.replace(":", " : ");
+      return `<svg class="timer-ring timer-ring-lg" viewBox="0 0 220 220" role="img" aria-label="Focus timer"><circle cx="110" cy="110" r="${r}" fill="none" stroke="rgba(228,181,125,0.22)" stroke-width="11"/><circle cx="110" cy="110" r="${r}" fill="none" stroke="#e4b57d" stroke-width="11" stroke-linecap="round" stroke-dasharray="${(c * ratio).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 110 110)"/><text x="110" y="110" text-anchor="middle" dominant-baseline="middle" font-size="34">${shown}</text></svg>`;
+    }
     return `<svg class="timer-ring" viewBox="0 0 120 120" role="img" aria-label="Focus timer"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="8"/><circle cx="60" cy="60" r="52" fill="none" stroke="var(--accent)" stroke-width="8" stroke-dasharray="${(2 * Math.PI * 52).toFixed(1)}" stroke-dashoffset="${(2 * Math.PI * 52 * (1 - ratio)).toFixed(1)}" transform="rotate(-90 60 60)"/><text x="60" y="66" text-anchor="middle">${clockText}</text></svg>`;
   }
   function mountTimer() {
@@ -289,11 +295,10 @@
     const left = Math.max(0, state.focusLeft ?? total);
     const ratio = total ? left / total : 1;
     const clockText = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
-    const svg = timerSvg(clockText, ratio);
-    ["timer-mount", "zone-timer"].forEach((id) => {
-      const mount = document.getElementById(id);
-      if (mount) mount.innerHTML = svg;
-    });
+    const card = document.getElementById("timer-mount");
+    if (card) card.innerHTML = timerSvg(clockText, ratio, "card");
+    const zoneMount = document.getElementById("zone-timer");
+    if (zoneMount) zoneMount.innerHTML = timerSvg(clockText, ratio, "zone");
     const clock = document.getElementById("zone-clock");
     if (clock) clock.textContent = clockText;
     const toggle = document.getElementById("focus-toggle");
@@ -794,8 +799,29 @@
       <div class="zone-chat" id="zone-chat" aria-live="polite">${messages}${zone.busy ? `<div class="zone-msg ai">Thinking through your question…</div>` : ""}</div>
       <form class="zone-compose" data-form="studyai"><textarea name="q" maxlength="4000" placeholder="Ask a concept doubt or paste a numerical question…" required ${zone.busy ? "disabled" : ""}></textarea><button class="btn" type="submit" ${zone.busy ? "disabled" : ""}>${zone.busy ? "Working…" : "Ask"}</button></form>
       <div class="zone-tools"><label><input type="checkbox" id="zone-search" ${zone.search ? "checked" : ""}> Search the web for sources</label><label>Subject <select id="zone-subject">${SUBJECTS.map((subject) => `<option ${zone.subject === subject ? "selected" : ""}>${subject}</option>`).join("")}</select></label><button class="btn ghost" type="button" id="zone-clear">Clear chat</button></div>
-      <p class="zone-foot">The tutor can be wrong. Check an important result in your book before you trust it.</p>
+      <p class="zone-hint">The tutor can be wrong. Check an important result in your book before you trust it.</p>
     </div>`;
+  }
+  function zoneClockIcon() {
+    return `<svg class="zone-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.25" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 8.4V12.1l2.4 1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+  function zoneHeader(meta) {
+    return `<header class="zone-top"><div class="zone-brand"><span class="zone-dot" aria-hidden="true"></span><span>Study Zone</span></div><p class="zone-meta">${meta}</p></header>`;
+  }
+  function zoneTabs() {
+    const focusOn = zone.view === "focus";
+    return `<div class="zone-tabs" role="tablist"><button type="button" class="zone-tab${focusOn ? " on" : ""}" role="tab" aria-selected="${focusOn ? "true" : "false"}" data-zone-view="focus">${zoneClockIcon()}Focus timer</button><button type="button" class="zone-tab${focusOn ? "" : " on"}" role="tab" aria-selected="${focusOn ? "false" : "true"}" data-zone-view="ai"><span class="zone-spark" aria-hidden="true">✦</span>Study AI</button></div>`;
+  }
+  function zoneActions(buttons) {
+    return `<div class="zone-actions">${buttons}</div>`;
+  }
+  function zoneShell(meta, body, foot, tabs) {
+    return `<div class="zone-shell">${zoneHeader(meta)}${tabs ? zoneTabs() : ""}${body}<p class="zone-foot">${foot}</p></div>`;
+  }
+  function leaveRing() {
+    const r = 50;
+    const c = (2 * Math.PI * r).toFixed(2);
+    return `<div class="leave-ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(228,181,125,0.22)" stroke-width="7"/><circle id="zone-leave-ring" cx="60" cy="60" r="${r}" fill="none" stroke="#e4b57d" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c} ${c}" transform="rotate(-90 60 60)"/></svg><span class="zone-count" id="zone-leave-count">30</span></div>`;
   }
   function renderZone() {
     if (!zone.on) {
@@ -808,44 +834,60 @@
     document.body.classList.add("zone-open");
     const subject = state.focusSubject || "Physics";
     if (zone.leaving) {
-      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Time left <b id="zone-clock"></b></span></div>
-        <div class="zone-mid"><p class="zone-sub">Think before you leave</p><p class="zone-count" id="zone-leave-count">30</p>
-        <div class="zone-quote" id="zone-quote" aria-live="polite"></div>
-        <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-stay">Stay focused</button><button class="btn ghost" type="button" id="zone-go" disabled>Leave in 30s</button></div></div>
-        <p class="zone-foot">The session keeps running while you decide. These lines are widely attributed to the speakers; the exact wording can vary.</p>`;
+      focus.innerHTML = zoneShell(
+        `Session time left <b id="zone-clock"></b>`,
+        `<div class="zone-mid zone-leave"><h2 class="zone-heading">Think before you leave</h2>${leaveRing()}<div class="zone-quote" id="zone-quote" aria-live="polite"></div>${zoneActions(`<button class="btn" type="button" id="zone-stay">Stay focused</button><button class="btn ghost" type="button" id="zone-go" disabled>Leave in 30s</button>`)}</div>`,
+        "The session keeps running while you decide. These lines are widely attributed to the speakers; the exact wording can vary.",
+        false,
+      );
       mountTimer();
       paintLeave();
       return;
     }
     if (zone.done) {
-      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Session complete</span></div>
-        <div class="zone-mid"><p class="zone-count">${zone.done}</p><p class="zone-sub">${zone.done} min of ${esc(subject)} logged</p><p class="zone-status">Take a short break, then go again when you are ready.</p>
-        <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-again">Start another session</button><button class="btn ghost" type="button" id="zone-exit">Exit study zone</button></div></div>
-        <p class="zone-foot">A finished session does not make you wait to leave.</p>`;
+      focus.innerHTML = zoneShell(
+        "Session complete",
+        `<div class="zone-mid"><p class="zone-done-count">${zone.done}</p><h2 class="zone-heading">${zone.done} min of ${esc(subject)} logged</h2><p class="zone-status">Take a short break, then go again when you are ready.</p>${zoneActions(`<button class="btn" type="button" id="zone-again">Start another session</button><button class="btn ghost" type="button" id="zone-exit">Exit study zone</button>`)}</div>`,
+        "A finished session does not make you wait to leave.",
+        false,
+      );
       return;
     }
-    const tabs = `<div class="zone-tabs"><button type="button" class="zone-tab ${zone.view === "focus" ? "on" : ""}" data-zone-view="focus">Focus timer</button><button type="button" class="zone-tab ${zone.view === "ai" ? "on" : ""}" data-zone-view="ai">Study AI</button></div>`;
+    const away = zone.away ? `You left this tab ${zone.away} time${zone.away === 1 ? "" : "s"}. ` : "";
     if (zone.view === "ai") {
-      focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Time left <b id="zone-clock"></b></span></div>${tabs}${studyAIView()}<p class="zone-foot">The focus timer keeps going while you ask.</p>`;
+      focus.innerHTML = zoneShell(
+        `In-app alerts paused · <b id="zone-clock"></b>`,
+        studyAIView(),
+        "The focus timer keeps going while you ask.",
+        true,
+      );
       mountTimer();
       const chat = document.getElementById("zone-chat");
       if (chat) chat.scrollTop = chat.scrollHeight;
       return;
     }
-    focus.innerHTML = `<div class="zone-top"><span>Study zone</span><span>Alerts paused · <b id="zone-clock"></b></span></div>${tabs}
-      <div class="zone-mid"><p class="zone-sub">${esc(subject)}</p><div id="zone-timer"></div><p class="zone-status">${state.focusRun ? "One problem at a time." : "Paused. Resume when you are ready."}</p>
-      <div class="row" style="justify-content:center"><button class="btn" type="button" id="zone-pause">${state.focusRun ? "Pause" : "Resume"}</button><button class="btn ghost" type="button" id="zone-leave">Leave zone</button></div></div>
-      <p class="zone-foot">${zone.away ? `You left this tab ${zone.away} time${zone.away === 1 ? "" : "s"}. ` : ""}For full silence, also turn on Do Not Disturb. The desk is still there if you get stuck after you leave.</p>`;
+    focus.innerHTML = zoneShell(
+      `In-app alerts paused · <b id="zone-clock"></b>`,
+      `<div class="zone-mid"><h2 class="zone-subject">${esc(subject)}</h2><div id="zone-timer" class="zone-timer"></div><p class="zone-status">${state.focusRun ? "One problem at a time." : "Paused. Resume when you are ready."}</p>${zoneActions(`<button class="btn" type="button" id="zone-pause">${state.focusRun ? "Pause" : "Resume"}</button><button class="btn ghost" type="button" id="zone-leave">Leave zone</button>`)}</div>`,
+      `${away}For full silence, also turn on Do Not Disturb. The desk is still there if you get stuck after you leave.`,
+      true,
+    );
     mountTimer();
   }
   function paintLeave() {
     const left = Math.max(0, Math.ceil((zone.leaveEnd - Date.now()) / 1000));
     const count = document.getElementById("zone-leave-count");
     const button = document.getElementById("zone-go");
+    const ring = document.getElementById("zone-leave-ring");
     if (count) count.textContent = String(left);
     if (button) {
       button.disabled = left > 0;
       button.textContent = left > 0 ? `Leave in ${left}s` : "Leave zone";
+    }
+    if (ring) {
+      const c = 2 * Math.PI * 50;
+      const ratio = Math.max(0, Math.min(1, left / 30));
+      ring.setAttribute("stroke-dasharray", `${(c * ratio).toFixed(2)} ${c.toFixed(2)}`);
     }
     const index = Math.min(Math.max(zone.quotes.length - 1, 0), Math.floor((30 - Math.min(left, 30)) / 7.5));
     if (zone.quotes.length && index !== zone.quoteIndex) {
